@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Figma Text Translator</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 16px;
+        font: 12px/1.5 Inter, system-ui, sans-serif;
+        color: #1f2328;
+        background: #ffffff;
+      }
+
+      h1 {
+        margin: 0 0 8px;
+        font-size: 14px;
+      }
+
+      p {
+        margin: 0;
+        color: #57606a;
+      }
+
+      .stack {
+        display: grid;
+        gap: 12px;
+      }
+
+      .card {
+        border: 1px solid #d0d7de;
+        border-radius: 8px;
+        padding: 12px;
+        background: #f6f8fa;
+      }
+
+      .meta {
+        display: grid;
+        gap: 4px;
+      }
+
+      label {
+        display: grid;
+        gap: 6px;
+        font-weight: 600;
+      }
+
+      select,
+      button {
+        font: inherit;
+      }
+
+      select {
+        border: 1px solid #d0d7de;
+        border-radius: 6px;
+        padding: 8px 10px;
+        background: white;
+      }
+
+      .actions {
+        display: flex;
+        gap: 8px;
+      }
+
+      button {
+        border: 0;
+        border-radius: 6px;
+        padding: 8px 12px;
+        cursor: pointer;
+      }
+
+      button:disabled {
+        cursor: not-allowed;
+        opacity: 0.6;
+      }
+
+      #translate {
+        background: #0d99ff;
+        color: white;
+      }
+
+      #refresh,
+      #cancel {
+        background: #eaeef2;
+        color: #1f2328;
+      }
+
+      ul {
+        margin: 0;
+        padding-left: 18px;
+      }
+
+      li {
+        margin: 0 0 8px;
+      }
+
+      .node-name {
+        font-weight: 600;
+      }
+
+      .node-text {
+        color: #57606a;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+
+      pre {
+        margin: 0;
+        padding: 12px;
+        border-radius: 8px;
+        background: #0d1117;
+        color: #e6edf3;
+        min-height: 120px;
+        overflow: auto;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="stack">
+      <div>
+        <h1>文本翻译</h1>
+        <p>选中一个或多个文本图层后，翻译并直接替换原文。</p>
+      </div>
+
+      <div class="card meta">
+        <div id="summary">正在读取当前选区…</div>
+        <ul id="selection-list"></ul>
+      </div>
+
+      <label>
+        目标语言
+        <select id="target-language">
+          <option value="">请选择目标语言</option>
+          <option value="English">English</option>
+          <option value="Chinese">Chinese</option>
+          <option value="Japanese">Japanese</option>
+          <option value="Korean">Korean</option>
+          <option value="French">French</option>
+          <option value="German">German</option>
+          <option value="Spanish">Spanish</option>
+        </select>
+      </label>
+
+      <div class="actions">
+        <button id="translate">翻译并替换</button>
+        <button id="refresh">刷新选区</button>
+        <button id="cancel">关闭</button>
+      </div>
+
+      <pre id="output">等待操作…</pre>
+    </div>
+
+    <script>
+      const summary = document.getElementById('summary');
+      const selectionList = document.getElementById('selection-list');
+      const targetLanguage = document.getElementById('target-language');
+      const translateButton = document.getElementById('translate');
+      const refreshButton = document.getElementById('refresh');
+      const cancelButton = document.getElementById('cancel');
+      const output = document.getElementById('output');
+
+      const state = {
+        selection: {
+          totalSelected: 0,
+          textNodeCount: 0,
+          unsupportedCount: 0,
+          items: []
+        },
+        busy: false
+      };
+
+      const setBusy = (busy) => {
+        state.busy = busy;
+        updateButtons();
+      };
+
+      const escapeHtml = (value) =>
+        value
+          .replaceAll('&', '&amp;')
+          .replaceAll('<', '&lt;')
+          .replaceAll('>', '&gt;')
+          .replaceAll('"', '&quot;')
+          .replaceAll("'", '&#39;');
+
+      const truncate = (value) => {
+        if (value.length <= 120) {
+          return value;
+        }
+
+        return `${value.slice(0, 117)}...`;
+      };
+
+      const updateButtons = () => {
+        const hasTextNodes = state.selection.textNodeCount > 0;
+        const hasLanguage = Boolean(targetLanguage.value);
+        translateButton.disabled = state.busy || !hasTextNodes || !hasLanguage;
+        refreshButton.disabled = state.busy;
+        cancelButton.disabled = state.busy;
+      };
+
+      const renderSelection = () => {
+        const { totalSelected, textNodeCount, unsupportedCount, items } = state.selection;
+
+        if (totalSelected === 0) {
+          summary.textContent = '当前没有选中任何图层。';
+          selectionList.innerHTML = '';
+          updateButtons();
+          return;
+        }
+
+        summary.textContent = `已选中 ${totalSelected} 个图层，可翻译文本 ${textNodeCount} 个，不支持 ${unsupportedCount} 个。`;
+
+        selectionList.innerHTML = items
+          .map(
+            (item) => `
+              <li>
+                <div class="node-name">${escapeHtml(item.name)}</div>
+                <div class="node-text">${escapeHtml(truncate(item.text || ''))}</div>
+              </li>
+            `
+          )
+          .join('');
+
+        updateButtons();
+      };
+
+      const requestSelection = () => {
+        parent.postMessage(
+          {
+            pluginMessage: {
+              type: 'request-selection'
+            }
+          },
+          '*'
+        );
+      };
+
+      const translateSelection = async () => {
+        const { items, textNodeCount } = state.selection;
+
+        if (textNodeCount === 0) {
+          output.textContent = '当前选区里没有可翻译的文本图层。';
+          return;
+        }
+
+        if (!targetLanguage.value) {
+          output.textContent = '请先选择目标语言。';
+          return;
+        }
+
+        setBusy(true);
+        output.textContent = '正在请求本地翻译服务…';
+
+        try {
+          const response = await fetch('http://localhost:3000/translate', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+              targetLanguage: targetLanguage.value,
+              items: items.map((item) => ({
+                nodeId: item.nodeId,
+                text: item.text
+              }))
+            })
+          });
+
+          const payload = await response.json();
+
+          if (!response.ok || !payload.ok) {
+            throw new Error(payload?.error?.message || `HTTP ${response.status}`);
+          }
+
+          if (!Array.isArray(payload.items) || payload.items.length === 0) {
+            throw new Error('本地服务没有返回有效的翻译结果。');
+          }
+
+          output.textContent = '翻译完成，正在写回 Figma…';
+
+          parent.postMessage(
+            {
+              pluginMessage: {
+                type: 'apply-translations',
+                targetLanguage: targetLanguage.value,
+                translations: payload.items
+              }
+            },
+            '*'
+          );
+        } catch (error) {
+          output.textContent = error instanceof Error ? error.message : String(error);
+          setBusy(false);
+        }
+      };
+
+      window.onmessage = (event) => {
+        const message = event.data.pluginMessage;
+        if (!message) {
+          return;
+        }
+
+        if (message.type === 'selection-info') {
+          state.selection = message.selection;
+          renderSelection();
+          if (!state.busy) {
+            output.textContent = '选区已更新。';
+          }
+          return;
+        }
+
+        if (message.type === 'apply-progress') {
+          output.textContent = `正在回写 ${message.current}/${message.total}${message.name ? `：${message.name}` : ''}`;
+          return;
+        }
+
+        if (message.type === 'apply-result') {
+          setBusy(false);
+
+          if (message.ok) {
+            output.textContent = `翻译完成，成功替换 ${message.appliedCount} 个文本图层。`;
+            requestSelection();
+            return;
+          }
+
+          const failedMessages = (message.failed || [])
+            .map((item) => `${item.nodeId || 'unknown'}: ${item.message}`)
+            .join('\n');
+
+          output.textContent = `写回完成：成功 ${message.appliedCount} 个，失败 ${(message.failed || []).length} 个。\n${failedMessages}`.trim();
+          requestSelection();
+        }
+      };
+
+      translateButton.onclick = () => {
+        translateSelection();
+      };
+
+      refreshButton.onclick = () => {
+        output.textContent = '正在刷新选区…';
+        requestSelection();
+      };
+
+      cancelButton.onclick = () => {
+        parent.postMessage(
+          {
+            pluginMessage: {
+              type: 'cancel'
+            }
+          },
+          '*'
+        );
+      };
+
+      targetLanguage.onchange = () => {
+        updateButtons();
+      };
+
+      updateButtons();
+      requestSelection();
+    </script>
+  </body>
+</html>
